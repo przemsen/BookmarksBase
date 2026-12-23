@@ -88,6 +88,7 @@ var options = new BookmarksImporterBase.Options(
         LimitOfQueriedBookmarks: settingsGeneral.LimitOfQueriedBookmarks,
         SkipQueriedBookmarks: settingsGeneral.SkipQueriedBookmarks,
         ExceptionalUrls: settingsDownloader.ExceptionalUrls,
+        ExcludeBookmarks: settingsGeneral.ExcludeBookmarks,
         UserAgent: settingsDownloader.UserAgent,
         TempDir: settingsDownloader.TempDir,
         CookieStealings: settingsGeneral.CookieStealings?.Select(

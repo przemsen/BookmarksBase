@@ -15,6 +15,7 @@ class DownloaderSettings
 class GeneralSettings
 {
     public IList<string> MockUrls { get; set; }
+    public List<string> ExcludeBookmarks { get; set; }
     public int LimitOfQueriedBookmarks { get; set; }
     public int SkipQueriedBookmarks { get; set; }
     public bool BackupExistingDatabaseToZip { get; set; }

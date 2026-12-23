@@ -37,6 +37,7 @@ abstract class BookmarksImporterBase : IDisposable
         int LimitOfQueriedBookmarks,
         int SkipQueriedBookmarks,
         List<string> ExceptionalUrls,
+        List<string> ExcludeBookmarks,
         string UserAgent,
         string TempDir,
         string PlacesFilePath,
@@ -334,7 +335,12 @@ abstract class BookmarksImporterBase : IDisposable
         {
             Task<DownloadResult> downloadTask = null;
 
-            if (b.Title.Contains(SKIP_DOWNLOADING_CONTENTS_MARKER))
+            if (_options.ExcludeBookmarks is { Count: > 0 } && _options.ExcludeBookmarks.Any(ex => b.Url.Contains(ex)))
+            {
+                Trace.WriteLine($"{GetDateTime()} Skipping {b.Url} because of exclude list <br />");
+                downloadTask = Task.FromResult<DownloadResult>(new AlternativeContentsResult($"Skipped because of exclude list"));
+            }
+            else if (b.Title.Contains(SKIP_DOWNLOADING_CONTENTS_MARKER))
             {
                 Trace.WriteLine($"{GetDateTime()} Skipping {b.Url} because of {SKIP_DOWNLOADING_CONTENTS_MARKER} <br />");
                 downloadTask = Task.FromResult<DownloadResult>(new AlternativeContentsResult($"Skipped because of {SKIP_DOWNLOADING_CONTENTS_MARKER} marker"));
@@ -421,7 +427,7 @@ abstract class BookmarksImporterBase : IDisposable
         public const string SCRAPER_URL = "https://r.jina.ai";
         public const string DEFAULTHTTPCLIENT = nameof(DEFAULTHTTPCLIENT);
         public const int DEFAULT_BOOKMARKS_LIST_CAPACITY = 5000;
-        public const int WAIT_TIMEOUT_FOR_LYNX = 1000;
+        public const int WAIT_TIMEOUT_FOR_LYNX = 5000;
         public static readonly TimeSpan WAIT_TIMEOUT_FOR_LYNX_TIMESPAN = TimeSpan.FromMilliseconds(WAIT_TIMEOUT_FOR_LYNX);
         public const int DOWNLOAD_RETRY_COUNT = 3;
         public const int DEFAULT_THROTTLER_VALUE  = 4;
