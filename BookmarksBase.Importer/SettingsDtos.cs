@@ -6,16 +6,15 @@ class DownloaderSettings
 {
     public string UserAgent { get; set; }
     public int Timeout { get; set; }
-    public List<string> ExceptionalUrls { get; set; }
+    public List<string> UseAlternativeDownloaderFor { get; set; }
+    public List<string> DoNotDownloadFor { get; set; }
     public string TempDir { get; set; }
-    public string NodeJSPath { get; set; }
-    public string ScraperApiKey { get; set; }
+    public string PlaywrightProfilePath { get; set; }
 }
 
 class GeneralSettings
 {
     public IList<string> MockUrls { get; set; }
-    public List<string> ExcludeBookmarks { get; set; }
     public int LimitOfQueriedBookmarks { get; set; }
     public int SkipQueriedBookmarks { get; set; }
     public bool BackupExistingDatabaseToZip { get; set; }

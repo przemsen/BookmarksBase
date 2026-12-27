@@ -24,8 +24,8 @@
 
     <PropertyGroup>
         <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
-        <AssemblyVersion>3.3.3</AssemblyVersion>
-        <ProductVersion>3.3.3</ProductVersion>
+        <AssemblyVersion>3.4.0</AssemblyVersion>
+        <ProductVersion>3.4.0</ProductVersion>
         <InformationalVersion>$(CurrentDate)</InformationalVersion>
         <ProductName>BookmarksBase.Importer</ProductName>
         <Company>Przemysław Seneczko</Company>
@@ -38,6 +38,7 @@
         <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
         <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0" />
         <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+        <PackageReference Include="Microsoft.Playwright" Version="1.66.1" />
     </ItemGroup>
 
     <ItemGroup>

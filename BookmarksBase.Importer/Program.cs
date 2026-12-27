@@ -87,8 +87,8 @@ var options = new BookmarksImporterBase.Options(
         ThrottlerSemaphoreValue: BookmarksImporterBase.Constants.DEFAULT_THROTTLER_VALUE,
         LimitOfQueriedBookmarks: settingsGeneral.LimitOfQueriedBookmarks,
         SkipQueriedBookmarks: settingsGeneral.SkipQueriedBookmarks,
-        ExceptionalUrls: settingsDownloader.ExceptionalUrls,
-        ExcludeBookmarks: settingsGeneral.ExcludeBookmarks,
+        UseAlternativeDownloaderFor: settingsDownloader.UseAlternativeDownloaderFor,
+        DoNotDownloadFor: settingsDownloader.DoNotDownloadFor,
         UserAgent: settingsDownloader.UserAgent,
         TempDir: settingsDownloader.TempDir,
         CookieStealings: settingsGeneral.CookieStealings?.Select(
@@ -96,8 +96,7 @@ var options = new BookmarksImporterBase.Options(
         ) ?? Enumerable.Empty<BookmarksImporterBase.StealCookie>(),
         PlacesFilePath: settingsGeneral.PlacesFilePath,
         CookiesFilePath: settingsGeneral.CookiesFilePath,
-        NodeJSFilePath: settingsDownloader.NodeJSPath,
-        ScraperApiKey: settingsDownloader.ScraperApiKey
+        PlaywrightProfilePath: settingsDownloader.PlaywrightProfilePath
     );
 
 try

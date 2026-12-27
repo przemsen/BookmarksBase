@@ -1,4 +1,5 @@
 using BookmarksBase.Storage;
+using Microsoft.Playwright;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -36,15 +37,14 @@ abstract class BookmarksImporterBase : IDisposable
         int ThrottlerSemaphoreValue,
         int LimitOfQueriedBookmarks,
         int SkipQueriedBookmarks,
-        List<string> ExceptionalUrls,
-        List<string> ExcludeBookmarks,
+        List<string> UseAlternativeDownloaderFor,
+        List<string> DoNotDownloadFor,
         string UserAgent,
         string TempDir,
         string PlacesFilePath,
         string CookiesFilePath,
-        string NodeJSFilePath,
         IEnumerable<StealCookie> CookieStealings,
-        string ScraperApiKey
+        string PlaywrightProfilePath
     );
 
     public union DownloadResult(FileDownloadedResult, AlternativeContentsResult, FailedDownloadResult);
@@ -65,51 +65,7 @@ abstract class BookmarksImporterBase : IDisposable
         _httpClientFactory = httpClientFactory;
     }
 
-    public Task<DownloadResult> DownloadUrlWithNode(string url) => Task.Run(() =>
-    {
-        try
-        {
-            _throttler.Wait();
-            Trace.WriteLine($"{GetDateTime()} - Starting with NodeJS: {url} <br />");
-
-            ProcessStartInfo nodeJsPsi = new()
-            {
-                WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
-                FileName = _options.NodeJSFilePath
-            };
-
-            nodeJsPsi.ArgumentList.Add("-e");
-            nodeJsPsi.ArgumentList.Add(string.Format(NODEJS_INLINE_PROGRAM, url, _options.UserAgent));
-            nodeJsPsi.UseShellExecute = false;
-            nodeJsPsi.RedirectStandardOutput = true;
-            nodeJsPsi.RedirectStandardError = true;
-            nodeJsPsi.StandardOutputEncoding = Encoding.UTF8;
-
-            var nodeJsResult = Process.RunAndCaptureText(nodeJsPsi, WAIT_TIMEOUT_FOR_LYNX_TIMESPAN * 10);
-
-            if (nodeJsResult.ExitStatus.ExitCode != 0)
-            {
-                Trace.WriteLine($"{GetDateTime()} - NodeJS exit code ERROR: {url} <br />");
-                return Task.FromResult<DownloadResult>(new FailedDownloadResult());
-            }
-
-            var downloadedFileName = GenerateTempFileName();
-            File.WriteAllText(downloadedFileName, nodeJsResult.StandardOutput, Encoding.UTF8);
-
-            return Task.FromResult<DownloadResult>(new FileDownloadedResult(downloadedFileName));
-        }
-        catch (TimeoutException)
-        {
-            Trace.WriteLine($"{GetDateTime()} - NodeJS process wait ERROR: {url} <br />");
-            return Task.FromResult<DownloadResult>(new FailedDownloadResult());
-        }
-        finally
-        {
-            _throttler.Release();
-        }
-    });
-
-    public async Task<DownloadResult> DownloadUrl(string url)
+    public async Task<DownloadResult> DownloadUrl(string url, IBrowserContext playwrightBrowserContext)
     {
         string downloadedFileName = null;
         var httpClient = _httpClientFactory.CreateClient(DEFAULTHTTPCLIENT);
@@ -120,6 +76,12 @@ abstract class BookmarksImporterBase : IDisposable
             return new AlternativeContentsResult("""Site from "about" protocol""");
         }
 
+        bool useAlternativeDownloader =
+           _options.UseAlternativeDownloaderFor is [.. var exUrls ] &&
+            exUrls.Any(exUrl => url.Contains(exUrl));
+
+        bool usePlaywrightAsFallback = useAlternativeDownloader;
+
         for (int i = 0; i < DOWNLOAD_RETRY_COUNT; ++i)
         {
             downloadedFileName = null;
@@ -127,7 +89,7 @@ abstract class BookmarksImporterBase : IDisposable
             try
             {
                 await _throttler.WaitAsync();
-                Trace.WriteLine($"{GetDateTime()} - Starting: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
+                Trace.WriteLine($"{GetDateTime()} Starting: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
 
                 HttpResponseMessage httpResponse = null;
 
@@ -143,16 +105,40 @@ abstract class BookmarksImporterBase : IDisposable
                     requestMessage.Headers.Add("Cookie", _cookies[cookiesKey]);
                     httpResponse = await httpClient.SendAsync(requestMessage);
                 }
-                else if (url.StartsWith(SCRAPER_URL) && !string.IsNullOrEmpty(_options.ScraperApiKey))
+                else if (usePlaywrightAsFallback)
                 {
-                    using var requestMessage = new HttpRequestMessage(HttpMethod.Get, url)
-                    {
-                        Version = httpClient.DefaultRequestVersion,
-                        VersionPolicy = httpClient.DefaultVersionPolicy
-                    };
+                    var playwrightBrowserPage = await playwrightBrowserContext.NewPageAsync();
 
-                    requestMessage.Headers.Add("Authorization", $"Bearer {_options.ScraperApiKey}");
-                    httpResponse = await httpClient.SendAsync(requestMessage);
+                    usePlaywrightAsFallback = false;
+                    i = DOWNLOAD_RETRY_COUNT;
+
+                    var response = await playwrightBrowserPage.GotoAsync(
+                        url,
+                        new PageGotoOptions
+                        {
+                            WaitUntil = WaitUntilState.DOMContentLoaded,
+                        }
+                    );
+
+                    if (response is null || response.Ok is false)
+                    {
+                        using (_lock.EnterScope())
+                        {
+                            _errLog.Add($"{GetDateTime()} Playwright ERROR: <a href=\"{url}\">{url}</a> StatusCode {response?.Status.ToString() ?? "null"} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} <br />");
+                        }
+                        break;
+                    }
+
+                    string html = await playwrightBrowserPage.ContentAsync();
+
+                    downloadedFileName = GenerateTempFileName();
+                    File.WriteAllText(downloadedFileName, html, Encoding.UTF8);
+
+                    Trace.WriteLine($"{GetDateTime()} Playwright - OK {url} <br />");
+
+                    // Yes - fire and forget. Because normal pages will close cleanly, but some pages will hang
+                    playwrightBrowserPage.CloseAsync();
+                    break;
                 }
                 else
                 {
@@ -179,13 +165,13 @@ abstract class BookmarksImporterBase : IDisposable
                 }
                 else if (statusCode is (int)HttpStatusCode.Forbidden && i == 0)
                 {
-                    url = $"{SCRAPER_URL}/{url}";
-                    Trace.WriteLine($"{GetDateTime()} - Retry: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode 403. It can be caused by scraping detection <br />");
+                    usePlaywrightAsFallback = true;
+                    Trace.WriteLine($"{GetDateTime()} Retry: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode 403. It can be caused by scraping detection <br />");
                     continue;
                 }
                 else if (statusCode is (int)HttpStatusCode.TooManyRequests)
                 {
-                    Trace.WriteLine($"{GetDateTime()} - Retry: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode 429. Waiting...<br />");
+                    Trace.WriteLine($"{GetDateTime()} Retry: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode 429. Waiting...<br />");
                     await Task.Delay(TimeSpan.FromSeconds(30));
                     continue;
                 }
@@ -204,7 +190,7 @@ abstract class BookmarksImporterBase : IDisposable
                      httpResponse?.Content?.Headers?.ContentType?.MediaType.Contains("html") is false
                 )
                 {
-                    Trace.WriteLine($"{GetDateTime()} - Skipped: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Not text/html content <br />");
+                    Trace.WriteLine($"{GetDateTime()} Skipped: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Not text/html content <br />");
                     break;
                 }
 
@@ -213,7 +199,7 @@ abstract class BookmarksImporterBase : IDisposable
                 downloadedFileName = GenerateTempFileName();
                 File.WriteAllText(downloadedFileName, httpResponseString, Encoding.UTF8);
 
-                Trace.WriteLine($"{GetDateTime()} - OK: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
+                Trace.WriteLine($"{GetDateTime()} {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
                 break;
             }
             catch (HttpRequestException hre)
@@ -237,7 +223,6 @@ abstract class BookmarksImporterBase : IDisposable
                     {
                         _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) SocketException {se.Message} {FailMarker(i)} <br />");
                     }
-
                 }
                 else
                 {
@@ -249,7 +234,14 @@ abstract class BookmarksImporterBase : IDisposable
 
                 if (i < DOWNLOAD_RETRY_COUNT - 1)
                 {
-                    Trace.WriteLine($"{GetDateTime()} - Retrying {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
+                    Trace.WriteLine($"{GetDateTime()} Retry: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
+                }
+            }
+            catch (TimeoutException)
+            {
+                using (_lock.EnterScope())
+                {
+                    _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) TimeoutException {FailMarker(i)} <br />");
                 }
             }
             catch (Exception e)
@@ -258,7 +250,7 @@ abstract class BookmarksImporterBase : IDisposable
                 {
                     if (e.InnerException is TimeoutException)
                     {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Timeout {FailMarker(i)} <br />");
+                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) InnerException TimeoutException {FailMarker(i)} <br />");
                     }
                     else if (e.InnerException is not null)
                     {
@@ -272,7 +264,7 @@ abstract class BookmarksImporterBase : IDisposable
 
                 if (i < DOWNLOAD_RETRY_COUNT - 1)
                 {
-                    Trace.WriteLine($"{GetDateTime()} - Retrying {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
+                    Trace.WriteLine($"{GetDateTime()} Retry: {url} ({i + 1}/{DOWNLOAD_RETRY_COUNT}) <br />");
                 }
             }
             finally
@@ -331,85 +323,98 @@ abstract class BookmarksImporterBase : IDisposable
 
         Trace.WriteLine($"{GetDateTime()} Entering main loop <br />");
 
-        foreach (var b in bookmarksList)
-        {
-            Task<DownloadResult> downloadTask = null;
-
-            if (_options.ExcludeBookmarks is { Count: > 0 } && _options.ExcludeBookmarks.Any(ex => b.Url.Contains(ex)))
+        using var playwright = Playwright.CreateAsync().GetAwaiter().GetResult();
+        var browser = playwright.Chromium.LaunchPersistentContextAsync(
+            _options.PlaywrightProfilePath,
+            new BrowserTypeLaunchPersistentContextOptions
             {
-                Trace.WriteLine($"{GetDateTime()} Skipping {b.Url} because of exclude list <br />");
-                downloadTask = Task.FromResult<DownloadResult>(new AlternativeContentsResult($"Skipped because of exclude list"));
+                Channel = "msedge",
+                Headless = false
             }
-            else if (b.Title.Contains(SKIP_DOWNLOADING_CONTENTS_MARKER))
-            {
-                Trace.WriteLine($"{GetDateTime()} Skipping {b.Url} because of {SKIP_DOWNLOADING_CONTENTS_MARKER} <br />");
-                downloadTask = Task.FromResult<DownloadResult>(new AlternativeContentsResult($"Skipped because of {SKIP_DOWNLOADING_CONTENTS_MARKER} marker"));
-            }
-            else
-            {
-                bool useAlternativeDownloader =
-                    _options.ExceptionalUrls is [.. var exUrls ] &&
-                    exUrls.Any(b.Url.StartsWith);
-
-                downloadTask = useAlternativeDownloader switch
-                {
-                    true => DownloadUrlWithNode(b.Url),
-                    _ => DownloadUrl(b.Url),
-                };
-            }
-
-            var lynxTask = downloadTask.ContinueWith(
-                downloadResult => SaveRenderedContents(downloadResult.Result),
-                TaskContinuationOptions.OnlyOnRanToCompletion
-            );
-            tasks.Add(lynxTask);
-            taskBookmarkPairs.Add((b, lynxTask));
-        }
-
-        Trace.WriteLine($"{GetDateTime()} Waiting for completion of all remaining downloads... <br />");
+        ).GetAwaiter().GetResult();
 
         try
         {
-            Task.WhenAll(tasks).GetAwaiter().GetResult();
-        }
-        catch (TaskCanceledException)
-        {
-            Trace.WriteLine($"{GetDateTime()} TaskCanceledException thrown <br />");
 
-            var canceledTasks = tasks.Where(t => t.IsCanceled || t.IsFaulted).ToArray();
-            if (canceledTasks.Length > 0)
+            foreach (var b in bookmarksList)
             {
-                foreach (var canceledTask in canceledTasks)
+                Task<DownloadResult> downloadTask = null;
+
+                if (_options.DoNotDownloadFor is { Count: > 0 } && _options.DoNotDownloadFor.Any(ex => b.Url.Contains(ex)))
                 {
-                    var pair = taskBookmarkPairs.Single(x => x.Task == canceledTask);
-                    Trace.WriteLine($"{GetDateTime()} Task canceled/faulted ${pair.Bookmark.Url} <br />");
+                    Trace.WriteLine($"{GetDateTime()} Skipping {b.Url} because of exclude list <br />");
+                    downloadTask = Task.FromResult<DownloadResult>(new AlternativeContentsResult($"Skipped because of exclude list"));
+                }
+                else if (b.Title.Contains(SKIP_DOWNLOADING_CONTENTS_MARKER))
+                {
+                    Trace.WriteLine($"{GetDateTime()} Skipping {b.Url} because of {SKIP_DOWNLOADING_CONTENTS_MARKER} <br />");
+                    downloadTask = Task.FromResult<DownloadResult>(new AlternativeContentsResult($"Skipped because of {SKIP_DOWNLOADING_CONTENTS_MARKER} marker"));
+                }
+                else
+                {
+                    downloadTask = DownloadUrl(b.Url, browser);
                 }
 
-                Task.WhenAll(tasks.Where(t => !t.IsCanceled && !t.IsFaulted)).GetAwaiter().GetResult();
+                var lynxTask = downloadTask.ContinueWith(
+                    downloadResult => SaveRenderedContents(downloadResult.Result),
+                    TaskContinuationOptions.OnlyOnRanToCompletion
+                );
+
+                tasks.Add(lynxTask);
+                taskBookmarkPairs.Add((b, lynxTask));
+            }
+
+            Trace.WriteLine($"{GetDateTime()} Waiting for completion of all remaining downloads... <br />");
+
+            try
+            {
+                Task.WhenAll(tasks).GetAwaiter().GetResult();
+            }
+            catch (TaskCanceledException)
+            {
+                Trace.WriteLine($"{GetDateTime()} TaskCanceledException thrown <br />");
+
+                var canceledTasks = tasks.Where(t => t.IsCanceled || t.IsFaulted).ToArray();
+                if (canceledTasks.Length > 0)
+                {
+                    foreach (var canceledTask in canceledTasks)
+                    {
+                        var pair = taskBookmarkPairs.Single(x => x.Task == canceledTask);
+                        Trace.WriteLine($"{GetDateTime()} Task canceled/faulted ${pair.Bookmark.Url} <br />");
+                    }
+
+                    Task.WhenAll(tasks.Where(t => !t.IsCanceled && !t.IsFaulted)).GetAwaiter().GetResult();
+                }
+            }
+
+            Trace.WriteLine($"{GetDateTime()} All downloads completed <br />");
+
+            foreach (var tb in taskBookmarkPairs.Where(x => !x.Task.IsFaulted && !x.Task.IsCanceled))
+            {
+                if (tb.Task.Result is null)
+                {
+                    tb.Bookmark.Title = $"{tb.Bookmark.Title} (erroneous)";
+                }
+                else
+                {
+                    tb.Bookmark.SiteContentsId = tb.Task.Result;
+                }
+            }
+
+            if (_errLog.Count > 0)
+            {
+                foreach (var _ in _errLog.OrderBy(_ => _))
+                {
+                    Trace.WriteLine(_);
+                }
+                Trace.WriteLine(_errLog.Count + " errors. ");
             }
         }
-
-        Trace.WriteLine($"{GetDateTime()} All downloads completed <br />");
-
-        foreach (var tb in taskBookmarkPairs.Where(x => !x.Task.IsFaulted && !x.Task.IsCanceled))
+        finally
         {
-            if (tb.Task.Result is null)
-            {
-                tb.Bookmark.Title = $"{tb.Bookmark.Title} (erroneous)";
-            }
-            else
-            {
-                tb.Bookmark.SiteContentsId = tb.Task.Result;
-            }
-        }
-
-        if (_errLog.Count > 0)
-        {
-            foreach (var _ in _errLog.OrderBy(_ => _))
-            {
-                Trace.WriteLine(_);
-            }
-            Trace.WriteLine(_errLog.Count + " errors. ");
+            Trace.WriteLine($"{GetDateTime()} Waiting for Playwright shut down... <br />");
+            browser.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            browser.DisposeAsync().GetAwaiter().GetResult();
         }
     }
 
@@ -424,17 +429,12 @@ abstract class BookmarksImporterBase : IDisposable
 
     public static class Constants
     {
-        public const string SCRAPER_URL = "https://r.jina.ai";
         public const string DEFAULTHTTPCLIENT = nameof(DEFAULTHTTPCLIENT);
         public const int DEFAULT_BOOKMARKS_LIST_CAPACITY = 5000;
         public const int WAIT_TIMEOUT_FOR_LYNX = 5000;
         public static readonly TimeSpan WAIT_TIMEOUT_FOR_LYNX_TIMESPAN = TimeSpan.FromMilliseconds(WAIT_TIMEOUT_FOR_LYNX);
         public const int DOWNLOAD_RETRY_COUNT = 3;
         public const int DEFAULT_THROTTLER_VALUE  = 4;
-
-        public const string NODEJS_INLINE_PROGRAM =
-            "const url = '{0}'; const fetchOptions = {{ signal: AbortSignal.timeout(7000), method: 'GET', headers: {{ 'User-Agent': '{1}', 'Accept': 'text/html, application/xhtml+xml, text/plain, application/xml'}}, redirect: 'follow'}}; try {{ const response = await fetch(url, fetchOptions); if (!response.ok) {{ console.log('http error'); process.exit(1); }} let rawHtmlInput = await response.text(); console.log(rawHtmlInput); }} catch (error) {{ console.log('fetch error'); process.exit(1); }}";
-
         public const string LYNX_COMMAND = "lynx\\lynx.exe";
         public const string LYNX_COMMANDLINE_OPTIONS =
             "-nolist -nomargins -dump -nonumbers -width=100 -hiddenlinks=ignore -display_charset=UTF-8 -cfg=lynx\\lynx.cfg ";
