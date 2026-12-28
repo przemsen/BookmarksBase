@@ -122,10 +122,7 @@ abstract class BookmarksImporterBase : IDisposable
 
                     if (response is null || response.Ok is false)
                     {
-                        using (_lock.EnterScope())
-                        {
-                            _errLog.Add($"{GetDateTime()} Playwright ERROR: <a href=\"{url}\">{url}</a> StatusCode {response?.Status.ToString() ?? "null"} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} <br />");
-                        }
+                        LogError($"{GetDateTime()} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} Playwright ERROR: <a href=\"{url}\">{url}</a> StatusCode {response?.Status.ToString() ?? "null"} <br />");
                         break;
                     }
 
@@ -156,10 +153,7 @@ abstract class BookmarksImporterBase : IDisposable
                     }
                     else
                     {
-                        using (_lock.EnterScope())
-                        {
-                            _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode {statusCode} but absent location {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} <br />");
-                        }
+                        LogError($"{GetDateTime()} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode {statusCode} but absent location <br />");
                         break;
                     }
                 }
@@ -177,10 +171,7 @@ abstract class BookmarksImporterBase : IDisposable
                 }
                 else if (statusCode is >= 400)
                 {
-                    using (_lock.EnterScope())
-                    {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode {statusCode} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} <br />");
-                    }
+                    LogError($"{GetDateTime()} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) StatusCode {statusCode} <br />");
                     break;
                 }
 
@@ -207,29 +198,19 @@ abstract class BookmarksImporterBase : IDisposable
                 // This is only not null when EnsureSuccessStatusCode() is called. Keep it as an extra safety net
                 if (hre.StatusCode is not null)
                 {
-                    using (_lock.EnterScope())
+                    if (hre.StatusCode == HttpStatusCode.NotFound)
                     {
-                        var statusCodeString = hre.StatusCode.Value.ToString();
-                        if (hre.StatusCode == HttpStatusCode.NotFound)
-                        {
-                            _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ProtocolError {statusCodeString} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} <br />");
-                            break;
-                        }
+                        LogError($"{GetDateTime()} {FailMarker(DOWNLOAD_RETRY_COUNT - 1)} ERROR: <a href=\"{url}\">{url}</a> ProtocolError {hre.StatusCode} <br />");
+                        break;
                     }
                 }
                 else if (hre.InnerException is SocketException se)
                 {
-                    using (_lock.EnterScope())
-                    {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) SocketException {se.Message} {FailMarker(i)} <br />");
-                    }
+                    LogError($"{GetDateTime()} {FailMarker(i)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) SocketException {se.Message} <br />");
                 }
                 else
                 {
-                    using (_lock.EnterScope())
-                    {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) No status code {hre.Message} {FailMarker(i)} {hre} --- with InnerException: --- {hre.InnerException?.Message} <br />");
-                    }
+                    LogError($"{GetDateTime()} {FailMarker(i)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) No status code {hre.Message} {hre} --- with InnerException: --- {hre.InnerException?.Message} <br />");
                 }
 
                 if (i < DOWNLOAD_RETRY_COUNT - 1)
@@ -239,27 +220,21 @@ abstract class BookmarksImporterBase : IDisposable
             }
             catch (TimeoutException)
             {
-                using (_lock.EnterScope())
-                {
-                    _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) TimeoutException {FailMarker(i)} <br />");
-                }
+                LogError($"{GetDateTime()} {FailMarker(i)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) TimeoutException <br />");
             }
             catch (Exception e)
             {
-                using (_lock.EnterScope())
+                if (e.InnerException is TimeoutException)
                 {
-                    if (e.InnerException is TimeoutException)
-                    {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) InnerException TimeoutException {FailMarker(i)} <br />");
-                    }
-                    else if (e.InnerException is not null)
-                    {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Not HttpRequestException, but inner: {e.InnerException.Message} {FailMarker(i)} <br />");
-                    }
-                    else
-                    {
-                        _errLog.Add($"{GetDateTime()} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Not HttpRequestException, no inner, {e} {FailMarker(i)} <br />");
-                    }
+                    LogError($"{GetDateTime()} {FailMarker(i)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) InnerException TimeoutException <br />");
+                }
+                else if (e.InnerException is not null)
+                {
+                    LogError($"{GetDateTime()} {FailMarker(i)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Not HttpRequestException, but inner: {e.InnerException.Message} <br />");
+                }
+                else
+                {
+                    LogError($"{GetDateTime()} {FailMarker(i)} ERROR: <a href=\"{url}\">{url}</a> ({i + 1}/{DOWNLOAD_RETRY_COUNT}) Not HttpRequestException, no inner, {e} <br />");
                 }
 
                 if (i < DOWNLOAD_RETRY_COUNT - 1)
@@ -442,6 +417,14 @@ abstract class BookmarksImporterBase : IDisposable
     }
 
     //_________________________________________________________________________
+
+    private void LogError(string message)
+    {
+        using (_lock.EnterScope())
+        {
+            _errLog.Add(message);
+        }
+    }
 
     private static string FailMarker(int i)
     {
